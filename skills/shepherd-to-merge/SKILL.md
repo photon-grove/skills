@@ -142,7 +142,8 @@ Wait for the subagent to return its findings before proceeding.
 ### 6. Address review feedback
 
 After the subagent returns, check for any existing review comments on the PR, including those from
-the repo's automatic PR review agent (e.g. OpenAI Codex, GitHub Copilot, Claude Code Review). That
+the repo's automatic PR review agent (e.g. OpenAI Codex, GitHub Copilot, Claude Code Review,
+PR-Agent). That
 review can arrive after CI has already gone green, and sometimes after an agent would otherwise be
 ready to merge. Treat the review agent as an asynchronous reviewer whose comments must be fetched
 again immediately before merge.
@@ -150,6 +151,8 @@ again immediately before merge.
 ```sh
 gh api repos/<owner>/<repo>/pulls/<number>/comments --jq '.[] | {id, node_id, path, line, body, user: .user.login}'
 gh api repos/<owner>/<repo>/pulls/<number>/reviews --jq '.[] | {id, node_id, state, body, user: .user.login}'
+# Top-level comments: some reviewers (PR-Agent) put a summary here, including findings with no inline thread.
+gh api repos/<owner>/<repo>/issues/<number>/comments --jq '.[] | select(.user.type == "Bot") | {id, body, user: .user.login, updated_at}'
 ```
 
 **Public reply before resolve (merge shepherding policy):** Do not treat a review thread as “done”
@@ -274,6 +277,7 @@ If CI workflows fail to **trigger** at all (no runs appear after pushing):
 2. If still no trigger, push an empty commit: `git commit --allow-empty -m "chore: trigger CI"`
 3. If still no trigger, close and reopen the PR:
    `gh pr close <number> -R <owner>/<repo> && gh pr reopen <number> -R <owner>/<repo>`
+   (a reopen can also start another automatic review pass, which may be metered)
 4. As a last resort, create a new PR from the same branch.
 
 ### 10. Wait for asynchronous reviews
@@ -284,41 +288,62 @@ review comments may appear after the required `Summary` check succeeds.
 
 1. **Poll PR review/check state until the automatic review agent is no longer pending.**
 
-   The `AGENT` pattern below matches the common review agents (OpenAI Codex, GitHub Copilot, Claude
-   Code Review, PR-Agent) by check or workflow name, or by review-author login. Extend it if a repo
-   uses a different reviewer. A reviewer that runs as a workflow (PR-Agent in a `PR review`
-   workflow, for example) posts as `github-actions[bot]` and leaves no review object when it finds
-   nothing, so its finished check counts as a finished review.
+   `AGENT` matches the common review Apps (OpenAI Codex, GitHub Copilot, Claude Code Review) by
+   check name or review-author login. `REVIEW_WORKFLOW` matches a reviewer that runs as a workflow,
+   such as PR-Agent in a `PR review` workflow. Extend either if a repo uses a different reviewer.
 
-   ```sh
-   AGENT='codex|copilot|claude|pr[- ]?agent|pr[- ]review'
+   A workflow reviewer posts as `github-actions[bot]` and leaves no review object, so its signal is
+   its summary comment (PR-Agent marks it `<!-- pr-agent:review`). That comment, not the check, is
+   what counts: the check sits only on the commit that was reviewed, so it is missing after a fix
+   push, and a `/review` re-request runs against the base branch and never shows on the PR head.
+   After a `/review` re-request, set `SINCE` to that comment's `createdAt` so the loop waits for the
+   summary to be updated.
+
+   ```bash
+   AGENT='codex|copilot|claude'
+   REVIEW_WORKFLOW='^pr[- ]?(agent|review)$'
+   SINCE=''
    deadline=$((SECONDS + 300))
    while true; do
      pr_state=$(gh pr view <number> -R <owner>/<repo> --json reviews,statusCheckRollup)
 
+     # Check runs carry .name, .workflowName and .status; commit statuses carry .context and .state.
      printf '%s\n' "$pr_state" | jq '{
        reviews: [.reviews[] | {author: .author.login, state, submittedAt}],
        checks: [.statusCheckRollup[]
-         | {name: (.name // .context), workflow: .workflowName, status: .status, conclusion: .conclusion}]
+         | {name: (.name // .context), workflow: .workflowName, status: (.status // .state), conclusion: .conclusion}]
      }'
 
-     # Check runs carry .name and .workflowName; commit statuses carry .context and no .status.
-     pending_agent_checks=$(printf '%s\n' "$pr_state" | jq --arg agent "$AGENT" '[.statusCheckRollup[]
-       | select(.status != null)
-       | select(("\(.workflowName // "") \(.name // "")" | test($agent; "i")) and (.status != "COMPLETED"))] | length')
+     agent_checks=$(printf '%s\n' "$pr_state" | jq --arg agent "$AGENT" --arg workflow "$REVIEW_WORKFLOW" '
+       [.statusCheckRollup[] | select(.status != null)
+         | select(((.name // "") | test($agent; "i")) or ((.workflowName // "") | test($workflow; "i")))]')
 
-     completed_agent_checks=$(printf '%s\n' "$pr_state" | jq --arg agent "$AGENT" '[.statusCheckRollup[]
-       | select(.status != null)
-       | select(("\(.workflowName // "") \(.name // "")" | test($agent; "i")) and (.status == "COMPLETED"))] | length')
+     pending_agent_checks=$(printf '%s\n' "$agent_checks" | jq '[.[] | select(.status != "COMPLETED")] | length')
+
+     # A review workflow that was skipped, failed or cancelled did not review.
+     unsuccessful_review_runs=$(printf '%s\n' "$agent_checks" | jq --arg workflow "$REVIEW_WORKFLOW" '
+       [.[] | select(((.workflowName // "") | test($workflow; "i"))
+         and .status == "COMPLETED" and .conclusion != "SUCCESS")] | length')
 
      submitted_agent_reviews=$(printf '%s\n' "$pr_state" | jq --arg agent "$AGENT" '[.reviews[]
        | select((.author.login | test($agent; "i"))
          and (.state != "PENDING")
          and (.submittedAt != null))] | length')
 
+     agent_summaries=$(gh api --paginate --slurp repos/<owner>/<repo>/issues/<number>/comments \
+       | jq --arg since "$SINCE" '[.[][]
+         | select(.user.login == "github-actions[bot]"
+           and (.body | contains("<!-- pr-agent:review"))
+           and .updated_at > $since)] | length')
+
      if [ "$pending_agent_checks" -eq 0 ] &&
-        { [ "$submitted_agent_reviews" -gt 0 ] || [ "$completed_agent_checks" -gt 0 ]; }; then
+        { [ "$submitted_agent_reviews" -gt 0 ] || [ "$agent_summaries" -gt 0 ]; }; then
        break
+     fi
+
+     if [ "$pending_agent_checks" -eq 0 ] && [ "$unsuccessful_review_runs" -gt 0 ]; then
+       echo "The review workflow ran on this commit but did not review (skipped, failed or cancelled)."
+       exit 1
      fi
 
      if [ "$SECONDS" -ge "$deadline" ]; then
@@ -330,8 +355,10 @@ review comments may appear after the required `Summary` check succeeds.
    done
    ```
 
-   If the repo does not have an automatic PR review agent enabled and no agent check/review appears
-   after the timeout, stop and report that explicitly. Do not silently assume the agent is absent
+   If the loop exits without a review, stop and report that explicitly: either no agent check,
+   review or summary appeared before the timeout, or the review workflow did not review this PR
+   (a draft, a fork or Dependabot PR, or a failed run). Follow the repo's rule for a missing review
+   (often a local adversarial review noted on the PR). Do not silently assume the agent is absent
    unless the user confirms or repo rules/docs say automatic review is disabled.
 
 2. **Wait a final quiet period after CI is green.**
@@ -347,6 +374,8 @@ review comments may appear after the required `Summary` check succeeds.
    ```sh
    gh api repos/<owner>/<repo>/pulls/<number>/comments \
      --jq '.[] | {id, node_id, path, line, body, user: .user.login, created_at}'
+   gh api repos/<owner>/<repo>/issues/<number>/comments \
+     --jq '.[] | select(.user.type == "Bot") | {id, body, user: .user.login, updated_at}'
    gh api graphql -f query='query {
      repository(owner: "<owner>", name: "<repo>") {
        pullRequest(number: <number>) {

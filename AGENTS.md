@@ -21,6 +21,7 @@ Shared agent skills: each lives in `skills/<name>/SKILL.md` and installs by syml
 - An automatic PR review agent (PR-Agent through OpenRouter,
   [`pr-review.yml`](.github/workflows/pr-review.yml), settings in
   [`.pr_agent.toml`](.pr_agent.toml)) reviews once when a PR into `main` opens ready or leaves
-  draft; fork and Dependabot PRs are skipped. It posts as `github-actions[bot]` and never approves.
-  Reply to its inline threads, then resolve them before merge. For one more pass, comment exactly
-  `/review`.
+  draft; pushes are not re-reviewed, and fork and Dependabot PRs are skipped. It posts as
+  `github-actions[bot]` and never approves. Read its summary comment, reply to its inline threads,
+  then resolve them before merge. For one more pass, comment exactly `/review` (`gh pr comment <n>
+  --body /review`). The `main` ruleset also requests a GitHub Copilot review.

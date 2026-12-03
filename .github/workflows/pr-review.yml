@@ -12,7 +12,9 @@ name: PR review
 # (prompt injection); the token below limits that to PR comments and labels.
 #
 # The OpenRouter key is a secret on the `pr-review` environment, which admits
-# only main (a repository setting), so a workflow on a PR head can't use it.
+# only main, so a workflow on a PR head can't use it. The environment is a
+# repository setting made by hand: custom branch policies with the one branch
+# `main` (Settings > Environments), and the secret OPENROUTER_API_KEY.
 # The step is the PR-Agent image pinned by digest (0.51.0-github_action), not
 # the action wrapper, whose Dockerfile pulls a rolling tag. To bump: resolve
 # the new digest and verify it with `gh attestation verify
@@ -35,13 +37,14 @@ jobs:
     # PR_REVIEW_ENABLED is the off switch (a repository variable).
     #
     # Automatic pass: ready PRs into main from this repository, so not forks.
-    # Dependabot runs get no secrets, so skip them. Comment pass: a comment that is exactly
-    # `/review`, on an open PR, from someone with write access. Exact, because
-    # PR-Agent applies `--section.key=value` arguments typed after a command
-    # (model, instructions, finding count), which would let the author of a PR
-    # retune its review. The comment pass has no draft, base-branch or author
-    # check: the event payload doesn't carry them, and a writer asked for it.
-    # PR-Agent itself ignores comments from bots.
+    # Dependabot runs get no secrets, so skip them. Comment pass: a comment that
+    # is exactly `/review`, on an open PR, from an owner, org member or
+    # collaborator. Exact, because PR-Agent applies `--section.key=value`
+    # arguments typed after a command (model, instructions, finding count),
+    # which would let the author of a PR retune its review. The comment pass has
+    # no draft, base-branch or author check: the event payload doesn't carry
+    # them, and a writer asked for it. PR-Agent itself ignores comments from
+    # bots.
     if: >-
       vars.PR_REVIEW_ENABLED == 'true' && (
         (
