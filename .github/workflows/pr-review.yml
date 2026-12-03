@@ -1,0 +1,89 @@
+name: PR review
+
+# Advisory automatic PR review: PR-Agent (https://github.com/The-PR-Agent/pr-agent)
+# through OpenRouter. It posts inline findings and a summary comment; it never
+# approves, and the merge gate is still CI green plus zero unresolved threads.
+#
+# `pull_request_target` and `issue_comment` both run main's copy of this file,
+# so a PR can't edit the reviewer or reach its key. The job checks nothing out:
+# PR-Agent reads the diff through the API and runs no PR code. It reads
+# `.pr_agent.toml` and `AGENTS.md` from the default branch only, so a PR can't
+# retune its own review either. PR text can still steer what the model writes
+# (prompt injection); the token below limits that to PR comments and labels.
+#
+# The OpenRouter key is a secret on the `pr-review` environment, which admits
+# only main (a repository setting), so a workflow on a PR head can't use it.
+# The step is the PR-Agent image pinned by digest (0.51.0-github_action), not
+# the action wrapper, whose Dockerfile pulls a rolling tag. To bump: resolve
+# the new digest and verify it with `gh attestation verify
+# oci://index.docker.io/pragent/pr-agent@<digest> --repo The-PR-Agent/pr-agent`.
+
+on:
+  pull_request_target:
+    # One automatic pass when a PR opens ready or leaves draft. No synchronize:
+    # fix pushes are not re-reviewed. Comment `/review` on the PR to ask for
+    # another pass.
+    types: [opened, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  review:
+    name: Review
+    # PR_REVIEW_ENABLED is the off switch (a repository variable).
+    #
+    # Automatic pass: ready PRs into main from this repository, so not forks.
+    # Dependabot runs get no secrets, so skip them. Comment pass: a comment that is exactly
+    # `/review`, on an open PR, from someone with write access. Exact, because
+    # PR-Agent applies `--section.key=value` arguments typed after a command
+    # (model, instructions, finding count), which would let the author of a PR
+    # retune its review. The comment pass has no draft, base-branch or author
+    # check: the event payload doesn't carry them, and a writer asked for it.
+    # PR-Agent itself ignores comments from bots.
+    if: >-
+      vars.PR_REVIEW_ENABLED == 'true' && (
+        (
+          github.event_name == 'pull_request_target' &&
+          github.event.pull_request.draft == false &&
+          github.event.pull_request.base.ref == 'main' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]'
+        ) || (
+          github.event_name == 'issue_comment' &&
+          github.event.issue.pull_request &&
+          github.event.issue.state == 'open' &&
+          github.event.comment.body == '/review' &&
+          contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+        )
+      )
+    runs-on: ubuntu-latest
+    environment: pr-review
+    timeout-minutes: 15
+    # One review per PR at a time. A `/review` waits for a running pass; a
+    # second `/review` queued behind it replaces the first one waiting.
+    concurrency:
+      group: pr-review-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      # Read .pr_agent.toml and AGENTS.md from main.
+      contents: read
+      # Review comments, the summary comment and the reaction on `/review`.
+      issues: write
+      pull-requests: write
+    steps:
+      - name: PR-Agent
+        uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # PR-Agent takes the key from its openrouter.key setting
+          # (OPENROUTER__KEY) or from LiteLLM's OPENROUTER_API_KEY; set both so
+          # neither path depends on the other. Model and review settings live
+          # in .pr_agent.toml.
+          OPENROUTER__KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          # Also in .pr_agent.toml. Repeated here because describe defaults to
+          # on, and PR-Agent carries on with defaults if it can't fetch the file.
+          GITHUB_ACTION_CONFIG__AUTO_DESCRIBE: 'false'
+          GITHUB_ACTION_CONFIG__AUTO_IMPROVE: 'false'

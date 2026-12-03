@@ -285,28 +285,39 @@ review comments may appear after the required `Summary` check succeeds.
 1. **Poll PR review/check state until the automatic review agent is no longer pending.**
 
    The `AGENT` pattern below matches the common review agents (OpenAI Codex, GitHub Copilot, Claude
-   Code Review) by check name or review-author login. Extend it if a repo uses a different reviewer.
+   Code Review, PR-Agent) by check or workflow name, or by review-author login. Extend it if a repo
+   uses a different reviewer. A reviewer that runs as a workflow (PR-Agent in a `PR review`
+   workflow, for example) posts as `github-actions[bot]` and leaves no review object when it finds
+   nothing, so its finished check counts as a finished review.
 
    ```sh
-   AGENT='codex|copilot|claude'
+   AGENT='codex|copilot|claude|pr[- ]?agent|pr[- ]review'
    deadline=$((SECONDS + 300))
    while true; do
      pr_state=$(gh pr view <number> -R <owner>/<repo> --json reviews,statusCheckRollup)
 
      printf '%s\n' "$pr_state" | jq '{
        reviews: [.reviews[] | {author: .author.login, state, submittedAt}],
-       checks: [.statusCheckRollup[] | {name: .name, status: .status, conclusion: .conclusion}]
+       checks: [.statusCheckRollup[]
+         | {name: (.name // .context), workflow: .workflowName, status: .status, conclusion: .conclusion}]
      }'
 
+     # Check runs carry .name and .workflowName; commit statuses carry .context and no .status.
      pending_agent_checks=$(printf '%s\n' "$pr_state" | jq --arg agent "$AGENT" '[.statusCheckRollup[]
-       | select((.name | test($agent; "i")) and (.status != "COMPLETED"))] | length')
+       | select(.status != null)
+       | select(("\(.workflowName // "") \(.name // "")" | test($agent; "i")) and (.status != "COMPLETED"))] | length')
+
+     completed_agent_checks=$(printf '%s\n' "$pr_state" | jq --arg agent "$AGENT" '[.statusCheckRollup[]
+       | select(.status != null)
+       | select(("\(.workflowName // "") \(.name // "")" | test($agent; "i")) and (.status == "COMPLETED"))] | length')
 
      submitted_agent_reviews=$(printf '%s\n' "$pr_state" | jq --arg agent "$AGENT" '[.reviews[]
        | select((.author.login | test($agent; "i"))
          and (.state != "PENDING")
          and (.submittedAt != null))] | length')
 
-     if [ "$pending_agent_checks" -eq 0 ] && [ "$submitted_agent_reviews" -gt 0 ]; then
+     if [ "$pending_agent_checks" -eq 0 ] &&
+        { [ "$submitted_agent_reviews" -gt 0 ] || [ "$completed_agent_checks" -gt 0 ]; }; then
        break
      fi
 
