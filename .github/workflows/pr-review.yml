@@ -43,8 +43,8 @@ jobs:
     # arguments typed after a command (model, instructions, finding count),
     # which would let the author of a PR retune its review. The comment pass has
     # no draft, base-branch or author check: the event payload doesn't carry
-    # them, and a writer asked for it. PR-Agent itself ignores comments from
-    # bots.
+    # them, and a writer asked for it (the first step checks that). PR-Agent
+    # itself ignores comments from bots.
     if: >-
       vars.PR_REVIEW_ENABLED == 'true' && (
         (
@@ -76,6 +76,24 @@ jobs:
       issues: write
       pull-requests: write
     steps:
+      # author_association says how the commenter relates to the repository,
+      # not what they may do: an org member or collaborator can hold read or
+      # triage only. Ask for the effective permission before spending the key.
+      - name: Require write access for a comment pass
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENTER: ${{ github.event.comment.user.login }}
+        run: |
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$COMMENTER/permission" --jq .permission)
+          case "$permission" in
+            admin | write) ;;
+            *)
+              echo "::error::$COMMENTER has '$permission' permission; /review needs write access"
+              exit 1
+              ;;
+          esac
+
       - name: PR-Agent
         uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
         env:
