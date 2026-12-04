@@ -7,8 +7,14 @@
 # Billed to the OpenRouter key on the `pr-review` environment. A GPT model keeps
 # the reviewer a different model family from the Claude agents that write most
 # PRs. The default fallback is a native OpenAI model, which has no key here.
-model = "openrouter/openai/gpt-6.1-sol"
+model = "openrouter/openai/gpt-6.2-sol"
 fallback_models = ["openrouter/anthropic/claude-sonnet-5.5"]
+# PR-Agent 0.51.0 predates GPT-6.2, so it needs telling two things it knows on
+# its own for older models: the input-token limit (the model takes 1.05M; this
+# matches PR-Agent's own 256k cap) and that the model accepts a reasoning
+# effort. Drop both once the pinned image knows the model.
+custom_model_max_tokens = 256000
+additional_reasoning_effort_models = ["openai/gpt-6.2-sol"]
 # A reopened or unchanged PR is not reviewed twice; PR-Agent keeps that record
 # in a comment of its own on the PR. `/review` always runs.
 skip_unchanged_diff = true
