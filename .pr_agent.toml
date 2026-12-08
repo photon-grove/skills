@@ -4,11 +4,12 @@
 # here; defaults: https://github.com/The-PR-Agent/pr-agent/blob/main/pr_agent/settings/configuration.toml
 
 [config]
-# Billed to the OpenRouter key on the `pr-review` environment. A GPT model keeps
-# the reviewer a different model family from the Claude agents that write most
-# PRs. The default fallback is a native OpenAI model, which has no key here.
-model = "openrouter/openai/gpt-6.2-sol"
-fallback_models = ["openrouter/anthropic/claude-sonnet-5.5"]
+# Claude through the Claude API, paid from the plan's monthly API credit (the
+# `pr-review` workspace in the Claude Console, with its own spend limit). If that
+# call fails, for example when the credit runs out, the review falls back to GPT
+# through OpenRouter. To move fully to OpenRouter, set model to the fallback.
+model = "anthropic/claude-sonnet-5-5"
+fallback_models = ["openrouter/openai/gpt-6.2-sol"]
 # PR-Agent 0.51.0 predates GPT-6.2, so it needs telling two things it knows on
 # its own for older models: the input-token limit (the model takes 1.05M; this
 # matches PR-Agent's own 256k cap) and that the model accepts a reasoning
