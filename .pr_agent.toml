@@ -8,8 +8,14 @@
 # `pr-review` workspace in the Claude Console, with its own spend limit). If that
 # call fails, for example when the credit runs out, the review falls back to GPT
 # through OpenRouter. To move fully to OpenRouter, set model to the fallback.
-model = "anthropic/claude-sonnet-5-5"
+model = "anthropic/claude-opus-5-5"
 fallback_models = ["openrouter/openai/gpt-6.2-sol"]
+# Opus thinks before it answers (adaptive thinking) at medium effort; the same
+# effort goes to GPT-6.2 if the review falls back. Thinking tokens count toward
+# the output cap, so set one large enough that a long review isn't cut off.
+enable_claude_adaptive_thinking = true
+reasoning_effort = "medium"
+max_output_tokens = 16000
 # PR-Agent 0.51.0 predates GPT-6.2, so it needs telling two things it knows on
 # its own for older models: the input-token limit (the model takes 1.05M; this
 # matches PR-Agent's own 256k cap) and that the model accepts a reasoning
