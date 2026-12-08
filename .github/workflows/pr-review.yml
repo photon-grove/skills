@@ -1,7 +1,8 @@
 name: PR review
 
 # Advisory automatic PR review: PR-Agent (https://github.com/The-PR-Agent/pr-agent)
-# through OpenRouter. It posts inline findings and a summary comment; it never
+# on Claude through the Claude API, falling back to GPT through OpenRouter. It
+# posts inline findings and a summary comment; it never
 # approves, and the merge gate is still CI green plus zero unresolved threads.
 #
 # `pull_request_target` and `issue_comment` both run main's copy of this file,
@@ -11,10 +12,11 @@ name: PR review
 # retune its own review either. PR text can still steer what the model writes
 # (prompt injection); the token below limits that to PR comments and labels.
 #
-# The OpenRouter key is a secret on the `pr-review` environment, which admits
+# The Claude and OpenRouter keys are secrets on the `pr-review` environment, which admits
 # only main, so a workflow on a PR head can't use it. The environment is a
 # repository setting made by hand: custom branch policies with the one branch
-# `main` (Settings > Environments), and the secret OPENROUTER_API_KEY.
+# `main` (Settings > Environments), and the secrets ANTHROPIC_API_KEY and
+# OPENROUTER_API_KEY.
 # The step is the PR-Agent image pinned by digest (0.51.0-github_action), not
 # the action wrapper, whose Dockerfile pulls a rolling tag. To bump: resolve
 # the new digest and verify it with `gh attestation verify
@@ -98,13 +100,15 @@ jobs:
         uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          # PR-Agent takes the key from its openrouter.key setting
-          # (OPENROUTER__KEY) or from LiteLLM's OPENROUTER_API_KEY; set both so
-          # neither path depends on the other. Model and review settings live
-          # in .pr_agent.toml.
+          # PR-Agent takes each key from its <provider>.key setting
+          # (ANTHROPIC__KEY, OPENROUTER__KEY) or from LiteLLM's *_API_KEY; set
+          # both so neither path depends on the other. The Claude key is the
+          # primary model, OpenRouter the fallback (.pr_agent.toml).
+          ANTHROPIC__KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENROUTER__KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           # Also in .pr_agent.toml. Repeated here because describe defaults to
           # on, and PR-Agent carries on with defaults if it can't fetch the file.
-          GITHUB_ACTION_CONFIG__AUTO_DESCRIBE: 'false'
-          GITHUB_ACTION_CONFIG__AUTO_IMPROVE: 'false'
+          GITHUB_ACTION_CONFIG__AUTO_DESCRIBE: "false"
+          GITHUB_ACTION_CONFIG__AUTO_IMPROVE: "false"
