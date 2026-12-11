@@ -2,7 +2,8 @@ name: PR review
 
 # Advisory automatic PR review: PR-Agent (https://github.com/The-PR-Agent/pr-agent)
 # on Claude through the Claude API, falling back to GPT through OpenRouter. It
-# posts inline findings and a summary comment; it never
+# posts as Grove Warden (grove-warden[bot], a GitHub App): inline findings and
+# a summary comment; it never
 # approves, and the merge gate is still CI green plus zero unresolved threads.
 #
 # `pull_request_target` and `issue_comment` both run main's copy of this file,
@@ -10,13 +11,15 @@ name: PR review
 # PR-Agent reads the diff through the API and runs no PR code. It reads
 # `.pr_agent.toml` and `AGENTS.md` from the default branch only, so a PR can't
 # retune its own review either. PR text can still steer what the model writes
-# (prompt injection); the token below limits that to PR comments and labels.
+# (prompt injection); the App token below limits that to PR comments and
+# labels on this repository.
 #
 # The Claude and OpenRouter keys are secrets on the `pr-review` environment, which admits
 # only main, so a workflow on a PR head can't use it. The environment is a
 # repository setting made by hand: custom branch policies with the one branch
-# `main` (Settings > Environments), and the secrets ANTHROPIC_API_KEY and
-# OPENROUTER_API_KEY.
+# `main` (Settings > Environments), the secrets GROVE_WARDEN_APP_PRIVATE_KEY,
+# ANTHROPIC_API_KEY and OPENROUTER_API_KEY, and the environment variable
+# GROVE_WARDEN_APP_CLIENT_ID.
 # The step is the PR-Agent image pinned by digest (0.51.0-github_action), not
 # the action wrapper, whose Dockerfile pulls a rolling tag. To bump: resolve
 # the new digest and verify it with `gh attestation verify
@@ -71,20 +74,33 @@ jobs:
     concurrency:
       group: pr-review-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: false
-    permissions:
-      # Read .pr_agent.toml and AGENTS.md from main.
-      contents: read
-      # Review comments, the summary comment and the reaction on `/review`.
-      issues: write
-      pull-requests: write
+    # The workflow token gets nothing: every GitHub call goes through the Grove
+    # Warden App's token below, so the review posts as grove-warden[bot], an
+    # identity no other workflow holds, instead of the shared
+    # github-actions[bot].
+    permissions: {}
     steps:
+      # A one-hour token for this repository only, with only what the review
+      # needs: read .pr_agent.toml and AGENTS.md, post review and summary
+      # comments, and react to `/review`. The App's key is a secret on this
+      # main-only environment, like the model keys.
+      - name: Mint Grove Warden token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.GROVE_WARDEN_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GROVE_WARDEN_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+
       # author_association says how the commenter relates to the repository,
       # not what they may do: an org member or collaborator can hold read or
       # triage only. Ask for the effective permission before spending the key.
       - name: Require write access for a comment pass
         if: github.event_name == 'issue_comment'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
           COMMENTER: ${{ github.event.comment.user.login }}
         run: |
           permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$COMMENTER/permission" --jq .permission)
@@ -99,7 +115,13 @@ jobs:
       - name: PR-Agent
         uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.token.outputs.token }}
+          # An installation token can't ask GitHub whose it is, so name the
+          # App's login; PR-Agent otherwise assumes github-actions[bot] and
+          # can't find its own comments to update. The display name replaces
+          # "PR-Agent" in comment text. Both are host-only settings.
+          GITHUB__AGENT_LOGIN: grove-warden[bot]
+          CONFIG__BOT_DISPLAY_NAME: Grove Warden
           # PR-Agent takes each key from its <provider>.key setting
           # (ANTHROPIC__KEY, OPENROUTER__KEY) or from LiteLLM's *_API_KEY; set
           # both so neither path depends on the other. The Claude key is the

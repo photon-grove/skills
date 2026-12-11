@@ -292,16 +292,19 @@ review comments may appear after the required `Summary` check succeeds.
    check name or review-author login. `REVIEW_WORKFLOW` matches a reviewer that runs as a workflow,
    such as PR-Agent in a `PR review` workflow. Extend either if a repo uses a different reviewer.
 
-   A workflow reviewer posts as `github-actions[bot]` and leaves no review object, so its signal is
-   its summary comment (PR-Agent marks it `<!-- pr-agent:review`). That comment, not the check, is
-   what counts: the check sits only on the commit that was reviewed, so it is missing after a fix
-   push, and a `/review` re-request runs against the base branch and never shows on the PR head.
-   After a `/review` re-request, set `SINCE` to that comment's `createdAt` so the loop waits for the
-   summary to be updated.
+   A workflow reviewer leaves no review object, so its signal is its summary comment (PR-Agent marks
+   it `<!-- pr-agent:review`). Set `REVIEW_BOT` to the login it posts as: its own App's
+   (`grove-warden[bot]` in Photon Grove repos) or `github-actions[bot]` if it uses the workflow
+   token. Match the login, not just the marker, since any workflow could copy the marker. That
+   comment, not the check, is what counts: the check sits only on the commit that was reviewed, so
+   it is missing after a fix push, and a `/review` re-request runs against the base branch and never
+   shows on the PR head. After a `/review` re-request, set `SINCE` to that comment's `createdAt` so
+   the loop waits for the summary to be updated.
 
    ```bash
    AGENT='codex|copilot|claude'
    REVIEW_WORKFLOW='^pr[- ]?(agent|review)$'
+   REVIEW_BOT='grove-warden[bot]'
    SINCE=''
    deadline=$((SECONDS + 300))
    while true; do
@@ -331,8 +334,8 @@ review comments may appear after the required `Summary` check succeeds.
          and (.submittedAt != null))] | length')
 
      agent_summaries=$(gh api --paginate --slurp repos/<owner>/<repo>/issues/<number>/comments \
-       | jq --arg since "$SINCE" '[.[][]
-         | select(.user.login == "github-actions[bot]"
+       | jq --arg since "$SINCE" --arg bot "$REVIEW_BOT" '[.[][]
+         | select(.user.login == $bot
            and (.body | contains("<!-- pr-agent:review"))
            and .updated_at > $since)] | length')
 
